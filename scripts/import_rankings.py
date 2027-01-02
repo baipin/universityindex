@@ -171,6 +171,45 @@ def us_pages(refresh):
         pages.append((url, raw))
     return pages
 
+def parse_us_rows(pages):
+    """Parse and validate a complete list before mutating any school records."""
+    rows, seen = [], set()
+    for url, raw in pages:
+        for match in re.finditer(r'^## \[([^\n]+?)\]\((https://www\.usnews\.com/education/best-global-universities/[^)]+)\)(.*?)(?=^## |\Z)', raw, re.M | re.S):
+            name, profile, body = match.groups()
+            if profile in seen:
+                continue
+            ranked = re.search(r'\[\*\*#([0-9]+)\*\* in\*\*Best Global Universities([^*]*)\*\*', body)
+            country = re.search(r'\)\s*([^\n|]+)\|', body)
+            if not ranked or not country:
+                continue
+            rank = int(ranked.group(1))
+            if rank < 1 or rank > 150:
+                continue
+            seen.add(profile)
+            rows.append({'schoolId': 'us-' + profile.rsplit('-', 1)[-1], 'name': name,
+                         'country': country.group(1).strip(), 'rank': rank,
+                         'rankLabel': ('=' if 'tie' in ranked.group(2) else '') + str(rank),
+                         'source': url, 'profile': profile})
+    if len(rows) < 150 or not any(row['rank'] == 1 for row in rows):
+        raise ValueError('Incomplete US News import: ' + str(len(rows)))
+    return rows
+
+
+def us_source(edition, refresh, snapshot_path):
+    try:
+        if edition.get('unavailable'):
+            raise ValueError(edition['unavailable'])
+        pages = us_pages(refresh)
+        return parse_us_rows(pages), '\n'.join(raw for _, raw in pages), None, None
+    except (OSError, ValueError) as error:
+        retained = json.loads(snapshot_path.read_text(encoding='utf-8'))
+        if (retained['meta'].get('id') != 'usnews' or retained['meta'].get('status') != 'verified'
+                or len(retained['rows']) < 150 or not any(row['rank'] == 1 for row in retained['rows'])):
+            raise ValueError('No complete verified US News snapshot to retain') from error
+        return [], None, retained, 'US News unavailable; preserved verified snapshot: ' + str(error)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--discover-latest", action="store_true")
@@ -257,49 +296,25 @@ def main():
         source_record('the', 'Times Higher Education World University Rankings', editions["the"]["year"], 'global', the_page, config['jsonUrl'], raw_the, the_rows)
     print('Imported THE:', len(the_rows), flush=True)
     us_rows = []
-    us_raw = []
-    seen_us = set()
-    pages = []
-    if not editions["usnews"].get("unavailable"):
-        try:
-            pages = us_pages(args.refresh)
-        except Exception as error:
-            editions["usnews"]["unavailable"] = str(error)
-            warnings.append("US News download failed; preserving verified snapshot: " + str(error))
-    if editions["usnews"].get("unavailable"):
+    candidates, us_raw, retained_us, us_warning = us_source(editions['usnews'], args.refresh, output / 'usnews.json')
+    if retained_us:
         retained_publishers.append('usnews')
-    for url, raw in pages:
-        us_raw.append(raw)
-        for match in re.finditer(r'^## \[([^\n]+?)\]\((https://www\.usnews\.com/education/best-global-universities/[^)]+)\)(.*?)(?=^## |\Z)', raw, re.M | re.S):
-            name, profile, body = match.groups()
-            if profile in seen_us:
-                continue
-            ranked = re.search(r'\[\*\*#([0-9]+)\*\* in\*\*Best Global Universities([^*]*)\*\*', body)
-            country = re.search(r'\)\s*([^\n|]+)\|', body)
-            if not ranked or not country:
-                continue
-            rank = int(ranked.group(1))
-            if rank > 150:
-                continue
-            seen_us.add(profile)
-            label = ('=' if 'tie' in ranked.group(2) else '') + str(rank)
-            school = add('us-' + profile.rsplit('-', 1)[-1], name, country.group(1).strip(), 'usnews', label)
-            school['rankProfiles']['usnews'] = profile
-            us_rows.append({'schoolId': school['id'], 'name': name, 'country': school['country'], 'rank': rank, 'rankLabel': label, 'source': url})
-    if editions["usnews"].get("unavailable"):
-        retained = json.loads((output / "usnews.json").read_text(encoding="utf-8"))
-        editions["usnews"]["year"] = retained["meta"]["year"]
-        for row in retained["rows"]:
-            school = add(row["schoolId"], row["name"], row["country"], "usnews", row["rankLabel"])
-            if row["schoolId"] in previous:
-                school["rankProfiles"]["usnews"] = previous[row["schoolId"]].get("rankProfiles", {}).get("usnews", US_PAGE)
-            us_rows.append({**row, "schoolId": school["id"]})
-        sources.append(retained["meta"])
-        editions["usnews"].pop("unavailable")
+        warnings.append(us_warning)
+        print(us_warning, flush=True)
+        editions['usnews']['year'] = retained_us['meta']['year']
+        editions['usnews'].pop('unavailable', None)
+        for row in retained_us['rows']:
+            school = add(row['schoolId'], row['name'], row['country'], 'usnews', row['rankLabel'])
+            school['rankProfiles']['usnews'] = previous.get(row['schoolId'], {}).get('rankProfiles', {}).get('usnews', US_PAGE)
+            us_rows.append({**row, 'schoolId': school['id']})
+        sources.append(retained_us['meta'])
+        (output / 'usnews.json').write_text(json.dumps({'meta': retained_us['meta'], 'rows': us_rows}, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     else:
-        source_record('usnews', 'U.S. News Best Global Universities', editions["usnews"]["year"], 'global', US_PAGE, 'https://r.jina.ai/' + US_PAGE, '\n'.join(us_raw), us_rows, editionSource=editions["usnews"]["editionSource"])
-    if len(us_rows) < 150:
-        raise ValueError('Incomplete US News import: ' + str(len(us_rows)))
+        for row in candidates:
+            school = add(row['schoolId'], row['name'], row['country'], 'usnews', row['rankLabel'])
+            school['rankProfiles']['usnews'] = row['profile']
+            us_rows.append({k: v for k, v in {**row, 'schoolId': school['id'], 'country': school['country']}.items() if k != 'profile'})
+        source_record('usnews', 'U.S. News Best Global Universities', editions['usnews']['year'], 'global', US_PAGE, 'https://r.jina.ai/' + US_PAGE, us_raw, us_rows, editionSource=editions['usnews']['editionSource'])
     print('Imported US News:', len(us_rows), flush=True)
     # Resolve subject identities for globally eligible institutions outside the QS top 150.
     qs_ids = {}

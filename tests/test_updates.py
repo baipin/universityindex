@@ -18,7 +18,7 @@ from collect_admissions import review_is_current
 from discover_editions import qs_edition_matches, subject_paths, usnews_edition, discover
 from update_data import ranking_signature, validate_candidate
 from fetch_sources import decode_response, fetch
-from import_rankings import the_source
+from import_rankings import the_source, us_source, parse_us_rows
 
 
 class DownloadTests(unittest.TestCase):
@@ -72,6 +72,26 @@ class TheSourceTests(unittest.TestCase):
         with patch('import_rankings.fetch', side_effect=OSError('offline')):
             with self.assertRaises(FileNotFoundError):
                 the_source('https://example.edu/the', '2028', ROOT / 'nonexistent-snapshot.json')
+
+
+class UsSourceTests(unittest.TestCase):
+    def test_empty_and_partial_live_lists_preserve_exact_snapshot(self):
+        path = ROOT / 'data/rankings/usnews.json'
+        expected = json.loads(path.read_text(encoding='utf-8'))
+        for text in ['', '## [Harvard](https://www.usnews.com/education/best-global-universities/harvard-university-166027)\n) United States|\n[**#1** in**Best Global Universities**']:
+            with self.subTest(text=text), patch('import_rankings.us_pages', return_value=[('https://example.edu/list', text)]):
+                rows, raw, retained, warning = us_source({'year': '2027–2028'}, True, path)
+                self.assertEqual(rows, [])
+                self.assertIsNone(raw)
+                self.assertEqual(retained, expected)
+                self.assertIn('Incomplete US News import:', warning)
+
+    def test_complete_list_and_duplicate_page(self):
+        raw = '\n'.join('## [School '+str(i)+'](https://www.usnews.com/education/best-global-universities/school-'+str(i)+')\n) United States|\n[**#'+str(i)+'** in**Best Global Universities**' for i in range(1, 151))
+        rows = parse_us_rows([('https://example.edu/list', raw)] * 2)
+        self.assertEqual(len(rows), 150)
+        self.assertEqual(rows[0]['rank'], 1)
+        self.assertEqual(rows[-1]['rank'], 150)
 
 
 class ReviewTests(unittest.TestCase):
