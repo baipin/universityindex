@@ -129,6 +129,34 @@ def qs_data(page):
     return json.loads(raw)['data'], english_url, raw
 
 
+def the_source(page, year, snapshot_path):
+    """Use live THE data, or retain a validated snapshot with its original date."""
+    try:
+        raw = fetch(page)
+        configs = list(find_values(next_data(raw), 'rankingsTableConfig'))
+        if not configs or str(configs[0].get('year')) != str(year):
+            raise ValueError('Missing THE configuration or unexpected edition')
+        config = configs[0]
+        rows = config['rankingsData']['data']
+        eligible = [r for r in rows if rank_number(r.get('rank')) is not None and rank_number(r['rank']) <= 150]
+        if len(eligible) < 150 or not any(rank_number(r['rank']) == 1 for r in eligible):
+            raise ValueError('Incomplete THE top-150 data')
+        for row in eligible:
+            for field in ('nid', 'name', 'location', 'url'):
+                if not row.get(field):
+                    raise ValueError('Missing THE row field: ' + field)
+        if not config.get('jsonUrl'):
+            raise ValueError('Missing THE data attribution')
+        return config, raw, None, None
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        retained = json.loads(snapshot_path.read_text(encoding='utf-8'))
+        rows = retained['rows']
+        if (retained['meta'].get('id') != 'the' or retained['meta'].get('status') != 'verified'
+                or len(rows) < 150 or not any(r['rank'] == 1 for r in rows)):
+            raise ValueError('No complete verified THE snapshot to retain') from error
+        return None, None, retained, 'THE unavailable; preserved verified snapshot: ' + str(error)
+
+
 def us_pages(refresh):
     pages = []
     for page in range(1, 17):
@@ -204,19 +232,29 @@ def main():
     source_record('qs', 'QS World University Rankings', editions["qs"]["year"], 'global', qs_page, qs_url, raw, qs_rows)
     print('Imported QS:', len(qs_rows), flush=True)
     # Explicit edition is the persisted source, even when the latest redirect was used for discovery.
-    raw_the = fetch(the_page)
-    config = list(find_values(next_data(raw_the), 'rankingsTableConfig'))[0]
-    if str(config['year']) != editions["the"]["year"]:
-        raise ValueError('Unexpected THE edition')
+    config, raw_the, retained_the, the_warning = the_source(the_page, editions['the']['year'], output / 'the.json')
+    retained_publishers = []
     the_rows = []
-    for row in config['rankingsData']['data']:
+    for row in config['rankingsData']['data'] if config else []:
         rank = rank_number(row['rank'])
         if rank is None or rank > 150:
             continue
         school = add('the-' + str(row['nid']), row['name'], row['location'], 'the', row['rank'])
         school['rankProfiles']['the'] = 'https://www.timeshighereducation.com' + row['url']
         the_rows.append({'schoolId': school['id'], 'name': row['name'], 'country': school['country'], 'rank': rank, 'rankLabel': row['rank']})
-    source_record('the', 'Times Higher Education World University Rankings', editions["the"]["year"], 'global', the_page, config['jsonUrl'], raw_the, the_rows)
+    if retained_the:
+        retained_publishers.append('the')
+        warnings.append(the_warning)
+        print(the_warning, flush=True)
+        editions['the'] = {'year': retained_the['meta']['year'], 'source': retained_the['meta']['source']}
+        for row in retained_the['rows']:
+            school = add(row['schoolId'], row['name'], row['country'], 'the', row['rankLabel'])
+            school['rankProfiles']['the'] = previous.get(row['schoolId'], {}).get('rankProfiles', {}).get('the', editions['the']['source'])
+            the_rows.append({**row, 'schoolId': school['id']})
+        sources.append(retained_the['meta'])
+        (output / 'the.json').write_text(json.dumps({'meta': retained_the['meta'], 'rows': the_rows}, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+    else:
+        source_record('the', 'Times Higher Education World University Rankings', editions["the"]["year"], 'global', the_page, config['jsonUrl'], raw_the, the_rows)
     print('Imported THE:', len(the_rows), flush=True)
     us_rows = []
     us_raw = []
@@ -228,7 +266,8 @@ def main():
         except Exception as error:
             editions["usnews"]["unavailable"] = str(error)
             warnings.append("US News download failed; preserving verified snapshot: " + str(error))
-    retained_publishers = ["usnews"] if editions["usnews"].get("unavailable") else []
+    if editions["usnews"].get("unavailable"):
+        retained_publishers.append('usnews')
     for url, raw in pages:
         us_raw.append(raw)
         for match in re.finditer(r'^## \[([^\n]+?)\]\((https://www\.usnews\.com/education/best-global-universities/[^)]+)\)(.*?)(?=^## |\Z)', raw, re.M | re.S):
@@ -273,7 +312,7 @@ def main():
             href = re.search(r'href="([^"]+)"', row['title'])
             if href:
                 schools[sid]['rankProfiles']['qs'] = QS_HOST + href.group(1)
-    for row in config['rankingsData']['data']:
+    for row in config['rankingsData']['data'] if config else []:
         country = {'China (Mainland)': 'China', 'Hong Kong SAR': 'Hong Kong', 'Taiwan (China)': 'Taiwan'}.get(row['location'], row['location'])
         sid = by_key.get((key(row['name']), country))
         if sid:

@@ -2,9 +2,7 @@ name: University data bot
 
 on:
   schedule:
-    # UTC; 08:37 Hong Kong time every day.
-    - cron: "37 0 * * *"
-    # UTC; 10:17 Hong Kong time on the first day of every month.
+    # UTC; refresh rankings and admissions together monthly, 10:17 Hong Kong time.
     - cron: "17 2 1 * *"
   workflow_dispatch:
     inputs:
@@ -12,7 +10,7 @@ on:
         description: Data to refresh (validate runs offline checks only)
         type: choice
         options: [rankings, admissions, all, validate]
-        default: rankings
+        default: all
       dry_run:
         description: Validate the candidate without publishing data
         type: boolean
@@ -54,8 +52,8 @@ jobs:
           REQUESTED: ${{ inputs.mode }}
           SCHEDULE: ${{ github.event.schedule }}
         run: |
-          mode="${REQUESTED:-rankings}"
-          if [ "$SCHEDULE" = "17 2 1 * *" ]; then mode=admissions; fi
+          mode="${REQUESTED:-all}"
+          if [ -n "$SCHEDULE" ]; then mode=all; fi
           echo "value=$mode" >> "$GITHUB_OUTPUT"
       - name: Fetch, validate and update candidate
         if: steps.mode.outputs.value != 'validate'

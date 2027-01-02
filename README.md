@@ -31,8 +31,7 @@ All 216 institutions have official course/admissions lookup routes. Five current
 
 | Job | Schedule in Hong Kong time (UTC+8) | Behaviour |
 | --- | --- | --- |
-| Rankings | Daily, 08:37 | Look for published QS/THE overall and QS subject editions, verify the live U.S. News edition, and import official ranking data |
-| Admissions | First day of each month, 10:17 | Fetch all active official candidate pages afresh, compare fingerprints and update source excerpts/status |
+| Rankings + admissions | First day of each month, 10:17 | Run both updates together: check official ranking editions, refresh admissions/course sources, compare fingerprints and validate before publishing |
 | Manual | Actions → University data bot → Run workflow | Choose rankings, admissions, all, or offline validation; optional dry run |
 
 No separate bot account, paid AI service or API key is required. The workflow uses `GITHUB_TOKEN` and commits changed data as `github-actions[bot]`. GitHub Actions must be enabled and repository rules must allow the workflow to push to the default branch. Branch protection can reject that push; the bot never force-pushes. An optional Actions secret `DATA_BOT_TOKEN` can supply a separately authorized token when repository policy or downstream workflows require it. Do not commit credentials.
@@ -43,10 +42,12 @@ GitHub schedules can be delayed. Public-repository schedules may be disabled aft
 
 - Calendar changes alone never advance an edition. Official headings/data metadata must confirm QS/THE years; U.S. News requires an explicit edition in the official publication article.
 - Downloads and validation run in a temporary candidate directory. Incomplete rankings, edition regressions or a widespread admissions-source outage leave published data unchanged.
-- If U.S. News temporarily blocks access or its live edition cannot be confirmed, retain its previously verified snapshot and original check date, record the reason in the report, and allow other rankings to update.
+- If THE returns an unavailable/incomplete page, or U.S. News temporarily blocks access or its live edition cannot be confirmed, retain its previously verified snapshot and original check date, record the reason in the report, and allow other rankings to update.
 - A reviewed summary is anchored to source fingerprints. If a referenced page changes or becomes unavailable, old scores/deadlines are not automatically certified again. Reachable changed pages publish as awaiting review with fresh excerpts; reviewers must verify and re-anchor any summary.
 - Unknown scores/deadlines remain `null`. The bot does not infer requirements from ranking, keywords or another faculty’s rules.
-- Daily timestamp-only ranking changes do not create commits. Changed source URLs, unavailable pages and pending-review records are recorded in a 90-day Actions report artifact.
+- Ranking timestamp-only changes do not create commits. Changed source URLs, unavailable pages and pending-review records are recorded in a 90-day Actions report artifact.
+
+The downloader decompresses gzip/deflate HTTP responses before parsing. Unavailable THE snapshots retain their original edition and check date; the report names retained publishers. Network or validation failures without a usable verified snapshot still fail the job and preserve published data.
 
 Automatic source refresh does **not** replace substantive review of new admission rules. A blocked/changed official website may need a parser or source-link update.
 
@@ -60,7 +61,7 @@ National Taiwan University uses its official Chinese name: 国立台湾大学 / 
 - `data/ranking-editions.json`: persisted official edition entry points, updated after successful discovery/import.
 - `data/rankings/*.json`: normalized rank facts, original URLs, edition, check date and SHA-256.
 - `data/admissions/catalog.json`: candidate official pages and their scope.
-- `data/admissions/portals.json`: course/admissions routes, scope and check evidence for every school; `portal-routes.json` supplies curated routes. Monthly admissions updates recheck these routes; daily ranking updates discover routes for newly listed schools.
+- `data/admissions/portals.json`: course/admissions routes, scope and check evidence for every school; `portal-routes.json` supplies curated routes. Monthly admissions updates recheck these routes; ranking imports discover routes for newly listed schools.
 - `data/admissions/checks.json`: source checks and fingerprints, including unavailable-source reasons.
 - `data/admissions/reviewed.json`: reviewed field summaries, `fieldSources`, review dates and source revision fingerprints.
 

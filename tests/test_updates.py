@@ -1,9 +1,14 @@
 """Offline regression checks for automated publication safeguards."""
 import copy
+import gzip
+import hashlib
+import io
 import json
 from pathlib import Path
 import sys
 import unittest
+import tempfile
+import zlib
 import yaml
 from unittest.mock import patch
 
@@ -12,6 +17,61 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from collect_admissions import review_is_current
 from discover_editions import qs_edition_matches, subject_paths, usnews_edition, discover
 from update_data import ranking_signature, validate_candidate
+from fetch_sources import decode_response, fetch
+from import_rankings import the_source
+
+
+class DownloadTests(unittest.TestCase):
+    def test_plain_gzip_and_deflate_preserve_json_text(self):
+        raw = '<script id="__NEXT_DATA__">{"school":"臺灣"}</script>'.encode('utf-8')
+        for payload, encoding in [(raw, None), (gzip.compress(raw), 'gzip'),
+                                  (gzip.compress(raw), None), (zlib.compress(raw), 'deflate')]:
+            with self.subTest(encoding=encoding):
+                self.assertEqual(decode_response(payload, encoding), raw.decode('utf-8'))
+
+    def test_corrupt_gzip_cache_is_refetched_and_repaired(self):
+        url = 'https://example.edu/rankings'
+        raw = b'<script id="__NEXT_DATA__">{"year":"2027"}</script>'
+        with tempfile.TemporaryDirectory() as directory:
+            cache = Path(directory)
+            path = cache / (hashlib.sha256(url.encode()).hexdigest() + '.html')
+            path.write_text(gzip.compress(raw).decode('utf-8', errors='replace'), encoding='utf-8')
+            response = io.BytesIO(gzip.compress(raw))
+            response.headers = {'Content-Encoding': 'gzip'}
+            with patch('fetch_sources.CACHE', cache), patch('fetch_sources.urllib.request.urlopen', return_value=response) as request:
+                self.assertEqual(fetch(url), raw.decode())
+                request.assert_called_once()
+            self.assertEqual(path.read_text(encoding='utf-8'), raw.decode())
+
+
+class TheSourceTests(unittest.TestCase):
+    def test_challenge_missing_payload_and_incomplete_table_retain_original_evidence(self):
+        path = ROOT / 'data/rankings/the.json'
+        expected = json.loads(path.read_text(encoding='utf-8'))
+        for content in ['<title>Just a moment</title>', '<html>Changed layout</html>',
+                        '<script id="__NEXT_DATA__">{"rankingsTableConfig":{"year":"2027","rankingsData":{"data":[]}}}</script>']:
+            with self.subTest(content=content), patch('import_rankings.fetch', return_value=content):
+                config, raw, retained, warning = the_source('https://example.edu/the', '2027', path)
+                self.assertIsNone(config)
+                self.assertIsNone(raw)
+                self.assertEqual(retained, expected)
+                self.assertIn('preserved verified snapshot', warning)
+
+    def test_valid_live_payload_is_used(self):
+        rows = [dict(rank=str(i), nid=str(i), name='School '+str(i), location='UK', url='/school-'+str(i)) for i in range(1, 151)]
+        config = dict(year='2028', jsonUrl='https://example.edu/data', rankingsData={'data': rows})
+        raw = '<script id="__NEXT_DATA__">'+json.dumps({'rankingsTableConfig': config})+'</script>'
+        with patch('import_rankings.fetch', return_value=raw):
+            actual, evidence, retained, warning = the_source('https://example.edu/the', '2028', ROOT / 'nonexistent-snapshot.json')
+        self.assertEqual(actual, config)
+        self.assertEqual(evidence, raw)
+        self.assertIsNone(retained)
+        self.assertIsNone(warning)
+
+    def test_outage_without_snapshot_remains_a_failure(self):
+        with patch('import_rankings.fetch', side_effect=OSError('offline')):
+            with self.assertRaises(FileNotFoundError):
+                the_source('https://example.edu/the', '2028', ROOT / 'nonexistent-snapshot.json')
 
 
 class ReviewTests(unittest.TestCase):
@@ -105,7 +165,11 @@ class WorkflowTests(unittest.TestCase):
         path = ROOT / ".github/workflows/update-data.yml"
         config = yaml.load(path.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
         self.assertEqual(config["permissions"]["contents"], "write")
-        self.assertEqual({s["cron"] for s in config["on"]["schedule"]}, {"37 0 * * *", "17 2 1 * *"})
+        self.assertEqual([s["cron"] for s in config["on"]["schedule"]], ["17 2 1 * *"])
+        self.assertEqual(config['on']['workflow_dispatch']['inputs']['mode']['default'], 'all')
+        mode = next(s for s in config['jobs']['update']['steps'] if s.get('id') == 'mode')
+        self.assertIn('mode="${REQUESTED:-all}"', mode['run'])
+        self.assertIn('then mode=all', mode['run'])
         self.assertEqual(config["concurrency"]["cancel-in-progress"], "false")
         self.assertIn("workflow_dispatch", config["on"])
         self.assertEqual(config["on"]["workflow_dispatch"]["inputs"]["mode"]["options"], ["rankings", "admissions", "all", "validate"])
