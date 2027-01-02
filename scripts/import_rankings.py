@@ -168,6 +168,8 @@ def us_pages(refresh):
             if page > 1:
                 time.sleep(3.2)
             raw = fetch("https://r.jina.ai/" + url)
+        if not re.search(r'^## \[[^\n]+\]\(https://www\.usnews\.com/education/best-global-universities/', raw, re.M):
+            raise ValueError('US News page contains no usable ranking entries: ' + url)
         pages.append((url, raw))
     return pages
 

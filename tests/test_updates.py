@@ -18,7 +18,7 @@ from collect_admissions import review_is_current
 from discover_editions import qs_edition_matches, subject_paths, usnews_edition, discover
 from update_data import ranking_signature, validate_candidate
 from fetch_sources import decode_response, fetch
-from import_rankings import the_source, us_source, parse_us_rows
+from import_rankings import the_source, us_source, parse_us_rows, us_pages
 
 
 class DownloadTests(unittest.TestCase):
@@ -75,6 +75,12 @@ class TheSourceTests(unittest.TestCase):
 
 
 class UsSourceTests(unittest.TestCase):
+    def test_blocked_page_stops_further_pagination(self):
+        with patch('import_rankings.fetch', return_value='Title: Verification required') as request:
+            with self.assertRaisesRegex(ValueError, 'no usable ranking entries'):
+                us_pages(True)
+            request.assert_called_once()
+
     def test_empty_and_partial_live_lists_preserve_exact_snapshot(self):
         path = ROOT / 'data/rankings/usnews.json'
         expected = json.loads(path.read_text(encoding='utf-8'))
